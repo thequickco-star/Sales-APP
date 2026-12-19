@@ -624,6 +624,10 @@ const Demo = (() => {
       const v = d.visits.find(x => x.id === o.visit_id); if (v && !d.orders.some(x => x.visit_id === o.visit_id && x.status !== "Deleted")) { v.status = "no_order"; v.note = `Order #${o.id} deleted by salesperson`; }
       put(d); return { ok: true, order_id: o.id };
     },
+    manager_login({ p_name, p_password }) { if (String(p_name).trim().toLowerCase() !== "anmol" || p_password !== "1234") fail("Wrong name or password"); const d = db(); const t = uuid(); d.sessions[t] = { manager: true }; put(d); return { token: t, name: "Anmol" }; },
+    manager_reps({ p_token }) { const d = db(); if (!(d.sessions[p_token] || {}).manager) fail("SESSION_INVALID"); return d.reps.filter(r => r.active).map(r => ({ id: r.id, name: r.name })).sort((a, b) => a.name.localeCompare(b.name)); },
+    manager_add_rep({ p_token, p_name }) { const d = db(); if (!(d.sessions[p_token] || {}).manager) fail("SESSION_INVALID"); const name = String(p_name || "").trim(); if (!name) fail("Name is required"); if (d.reps.some(r => r.name.toLowerCase() === name.toLowerCase())) fail("A salesperson with this name already exists"); const id = uuid(); d.reps.push({ id, name, pass: uuid(), active: true, created_at: new Date().toISOString() }); put(d); return { id, name }; },
+    manager_act_as({ p_token, p_rep_id }) { const d = db(); if (!(d.sessions[p_token] || {}).manager) fail("SESSION_INVALID"); const r = d.reps.find(x => x.id === p_rep_id && x.active); if (!r) fail("Salesperson not found"); const t = uuid(); d.sessions[t] = { rep_id: r.id }; put(d); return { token: t, name: r.name }; },
     admin_login({ p_password }) { const d = db(); if (p_password !== d.admin) fail("Wrong admin password"); const t = uuid(); d.sessions[t] = { admin: true }; put(d); return { token: t }; },
     admin_data({ p_token, p_from, p_to }) {
       const d = db(); adm(d, p_token); const nm = id => (d.reps.find(r => r.id === id) || {}).name || "?";
@@ -779,6 +783,7 @@ function render() {
   document.body.classList.toggle("admin", !!(s && s.role === "admin"));
   if (!s || (isAdminRoute() && s.role !== "admin")) return renderLogin(isAdminRoute());
   if (s.role === "admin") return renderAdmin();
+  if (s.role === "manager") return renderManager();
   renderRep();
 }
 
@@ -808,10 +813,69 @@ async function doLogin(e) {
   btn.disabled = true; btn.textContent = "Checking…";
   try {
     if (admin) { const r = await rpc("admin_login", { p_password: pass }); S.session = { token: r.token, name: "Admin", role: "admin" }; }
-    else { const r = await rpc("rep_login", { p_name: name, p_password: pass }); S.session = { token: r.token, name: r.name, role: "rep" }; S.tab = S.visit ? "catalog" : "visit"; }
+    else {
+      let r = null;
+      try { r = await rpc("rep_login", { p_name: name, p_password: pass }); }
+      catch (e1) { if (e1.network) throw e1; }
+      if (r) { S.session = { token: r.token, name: r.name, role: "rep" }; S.tab = S.visit ? "catalog" : "visit"; }
+      else { const m = await rpc("manager_login", { p_name: name, p_password: pass }); S.session = { token: m.token, name: m.name, role: "manager" }; M.reps = null; }
+    }
     store.set("so_session", S.session); render(); flush();
     if (admin) loadAdmin();
   } catch (err) { er.textContent = err.network ? "No internet. Connect once to sign in; after that the app works offline." : err.message; er.hidden = false; btn.disabled = false; btn.textContent = admin ? "Open dashboard" : "Sign in"; }
+}
+
+/* ---------- manager (e.g. Anmol): pick a salesman, then take orders in his name ---------- */
+const M = { reps: null, err: "", busy: false };
+async function loadManagerReps() {
+  M.err = "";
+  try { M.reps = await rpc("manager_reps", { p_token: S.session.token }) || []; }
+  catch (e) { if (e.session) { S.session = null; store.del("so_session"); return render(); } M.err = e.network ? "You're offline. Connect to load the salesmen." : e.message; M.reps = M.reps || []; }
+  if (S.session && S.session.role === "manager") renderManager();
+}
+function renderManager() {
+  if (M.reps === null && !M.err) { loadManagerReps(); }
+  const list = M.reps || [];
+  app.innerHTML = `
+    <header class="topbar gut"><div class="brandmark"><div class="logo">${esc(CONFIG.APP_NAME[0])}</div><div style="min-width:0"><b>${esc(S.session.name)}</b><small>${esc(CONFIG.APP_NAME)}</small></div></div></header>
+    <main class="main gut" id="main"><div class="wrap">${demoBanner()}
+      <section class="card"><div class="eyebrow">Salesmen</div><h2 style="font-size:22px;margin-top:4px">Who are you booking for?</h2>
+        <div class="hint">Tap a name to take orders. Every order goes into that salesman's name in admin.</div>
+        ${M.err ? `<div class="err">${esc(M.err)}</div>` : ""}
+        ${M.reps === null ? `<div class="empty">Loading…</div>` : list.length ? `<div class="loglist">${list.map(r => `<button class="logitem" style="width:100%;text-align:left;cursor:pointer;background:none;border:0;font:inherit;color:inherit" data-act="m-pick" data-id="${esc(r.id)}" data-name="${esc(r.name)}"><div style="min-width:0"><b>${esc(r.name)}</b></div><span class="pill info">Take order →</span></button>`).join("")}</div>` : `<div class="empty">No salesmen yet. Add one below.</div>`}
+      </section>
+      <div class="card" id="mAddForm" role="form"><div class="eyebrow">Add salesman</div>
+        <div class="field"><label for="mName">Name <em>*</em></label><input class="input" id="mName" autocomplete="off" placeholder="e.g. Rahul"></div>
+        <div class="err" id="mErr" hidden></div>
+        <button class="btn primary" type="button" data-act="m-add">Add salesman</button></div>
+      <button class="btn danger" data-act="logout">Sign out</button>
+    </div></main>`;
+  document.body.classList.remove("has-bbar");
+}
+async function managerAdd() {
+  const i = $("#mName"), er = $("#mErr"), name = i.value.trim();
+  er.hidden = true; if (!name) { er.textContent = "Enter the salesman's name."; er.hidden = false; return; }
+  try { await rpc("manager_add_rep", { p_token: S.session.token, p_name: name }); toast(`${name} added`); names = []; await loadManagerReps(); }
+  catch (e) { const er2 = $("#mErr"); if (er2) { er2.textContent = e.network ? "No internet. Connect to add a salesman." : e.message; er2.hidden = false; } }
+}
+async function managerPick(id, name) {
+  if (M.busy) return; M.busy = true;
+  try {
+    const r = await rpc("manager_act_as", { p_token: S.session.token, p_rep_id: id });
+    const mgr = { token: S.session.token, name: S.session.name };
+    S.session = { token: r.token, name: r.name, role: "rep", manager: mgr };
+    S.myOrders = null; S.myErr = ""; S.tab = S.visit ? "catalog" : "visit";
+    store.set("so_session", S.session); render(); flush();
+  } catch (e) { toast(e.network ? "No internet. Connect to pick a salesman." : e.message); }
+  M.busy = false;
+}
+function backToManager() {
+  if (S.outbox.length) return toast(`${S.outbox.length} waiting to send. Connect to the internet first so they go in ${S.session.name}'s name.`);
+  if (S.visit) return toast("Finish this visit first (place the order or end it with no order).");
+  if (S.edit) return toast("Save or discard the order you're editing first.");
+  rpc("rep_logout", { p_token: S.session.token }).catch(() => {});
+  S.session = { token: S.session.manager.token, name: S.session.manager.name, role: "manager" };
+  S.myOrders = null; M.reps = null; store.set("so_session", S.session); render();
 }
 
 /* ---------- rep shell ---------- */
@@ -822,7 +886,7 @@ function renderRep() {
   const tabs = [["visit", "Visit"], ["catalog", "Catalog"], ["cart", "Checkout"], ["orders", "Orders"]];
   const dueNow = openCredit().filter(x => x.n <= 0).length;
   app.innerHTML = `
-    <header class="topbar gut"><div class="brandmark"><div class="logo">${esc(CONFIG.APP_NAME[0])}</div><div style="min-width:0"><b>${esc(S.session.name)}</b><small>${esc(CONFIG.APP_NAME)}</small></div></div>
+    <header class="topbar gut"><div class="brandmark"><div class="logo">${esc(CONFIG.APP_NAME[0])}</div><div style="min-width:0"><b>${esc(S.session.name)}</b><small>${S.session.manager ? `Booking by ${esc(S.session.manager.name)} · <button class="btn ghost sm" style="padding:0 4px;min-height:0;font-size:inherit" data-act="m-back">Change salesman</button>` : esc(CONFIG.APP_NAME)}</small></div></div>
       <div class="sync ${pend ? "wait" : ""}" title="Sync status"><i></i>${pend ? pend + " waiting to send" : "All sent"}</div></header>
     <main class="main gut" id="main">${S.tab === "visit" ? viewVisit() : S.tab === "catalog" ? viewCatalog() : S.tab === "cart" ? viewCart() : viewMyOrders()}</main>
     ${bottomBar()}
@@ -1522,9 +1586,13 @@ app.addEventListener("click", async e => {
       return a >= bal - 0.001 ? setPay(id, "Received", b.dataset.m, null) : setPay(id, "Part", b.dataset.m, null, a); }
     case "a-cod": return setPay(Number(b.dataset.id), "COD", null, null);
     case "a-credit": { const v = Number(($("#cd-" + b.dataset.id) || {}).value); if (!(Number.isInteger(v) && v >= 1 && v <= 365)) return toast("Enter credit days between 1 and 365"); return setPay(Number(b.dataset.id), "Credit", null, v); }
+    case "m-add": return managerAdd();
+    case "m-pick": return managerPick(b.dataset.id, b.dataset.name);
+    case "m-back": return backToManager();
     case "logout": {
       if (S.session.role === "rep" && S.outbox.length) { if (b.dataset.sure !== "1") { b.dataset.sure = "1"; b.textContent = `${S.outbox.length} unsent – tap again to sign out anyway`; return; } }
       rpc(S.session.role === "admin" ? "rep_logout" : "rep_logout", { p_token: S.session.token }).catch(() => {});
+      if (S.session.manager) rpc("rep_logout", { p_token: S.session.manager.token }).catch(() => {});
       const wasAdmin = S.session.role === "admin"; S.session = null; store.del("so_session"); A.data = null; adminMode = wasAdmin; return render();
     }
     case "a-reload": return loadAdmin();
