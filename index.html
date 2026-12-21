@@ -250,6 +250,14 @@ table.t tr:last-child td{border-bottom:0}
 .days .input{width:76px;font-family:var(--f-mono);font-size:17px;text-align:center}
 .days .chip{padding:0 11px}
 a.btn{text-decoration:none;color:inherit}
+.ledger .lsum{display:grid;grid-template-columns:1fr auto;gap:3px 12px;font-size:14px;margin-top:4px}
+.ledger .lsum span{color:var(--muted)} .ledger .lsum b{text-align:right;font-variant-numeric:tabular-nums}
+.ledger .lsum .tot{color:var(--ink);font-weight:800;border-top:1px solid var(--line);padding-top:5px;margin-top:2px}
+.ledger .lhint{font-size:13px;color:var(--muted)}
+.prow{display:grid;grid-template-columns:1fr auto;gap:4px 12px;align-items:center;width:100%;text-align:left;background:none;border:0;padding:12px 14px;cursor:pointer;font:inherit;color:inherit}
+.prow .nums{text-align:right} .prow .nums b{font-size:17px;display:block;font-variant-numeric:tabular-nums}
+.pstats{display:grid;grid-template-columns:repeat(auto-fit,minmax(120px,1fr));gap:8px}
+.pstats div{background:var(--surface);border:1px solid var(--line);border-radius:8px;padding:8px 10px} .pstats span{display:block;font-size:12px;color:var(--muted)} .pstats b{font-size:17px;font-variant-numeric:tabular-nums}
 .duebox{border-radius:8px;padding:9px 12px;background:var(--warn-soft);color:var(--warn);font-weight:700;font-size:14px}
 .qrbox{display:flex;flex-direction:column;align-items:center;gap:8px;padding:16px 12px;border-radius:12px;background:#FFFFFF;color:#13201C;border:1px solid var(--line);color-scheme:light}
 .qrbox .qr-img{width:min(230px,64vw);aspect-ratio:1}
@@ -408,6 +416,7 @@ const store = {
 
 /* ---------- helpers ---------- */
 const $ = (s, el = document) => el.querySelector(s);
+const pkey = s => String(s || "").trim().replace(/\s+/g, " ").toLowerCase();   // party = clinic name, same as so__pkey()
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const inr = (n, dp = 0) => "₹" + Number(n || 0).toLocaleString("en-IN", { minimumFractionDigits: dp, maximumFractionDigits: 2 });
 const uuid = () => (crypto.randomUUID ? crypto.randomUUID() : "10000000-1000-4000-8000-100000000000".replace(/[018]/g, c => (c ^ crypto.getRandomValues(new Uint8Array(1))[0] & 15 >> c / 4).toString(16)));
@@ -559,6 +568,7 @@ const Demo = (() => {
   const put = d => store.set(K, d);
   const rep = (d, t) => { const s = d.sessions[t]; if (!s || s.admin) fail("SESSION_INVALID"); const r = d.reps.find(x => x.id === s.rep_id && x.active); if (!r) fail("SESSION_INVALID"); return r; };
   const adm = (d, t) => { const s = d.sessions[t]; if (!s || !s.admin) fail("SESSION_INVALID"); };
+  const partyDue = (d, k, ex) => d.orders.filter(o => pkey(o.clinic_name) === k && live(o) && ["Credit", "COD"].includes(o.payment_status) && o.id !== ex).reduce((s, o) => s + Math.max(0, Number(o.total_value || 0) - Number(o.amount_paid || 0)), 0);
   const inRange = (iso, f, t) => { const d = istDate(new Date(iso)); return d >= f && d <= t; };
   // same rules as so__sync_paid / so__set_payment in supabase_setup.sql
   const syncPaid = o => {
@@ -597,6 +607,7 @@ const Demo = (() => {
       const id = d.nextOrder++;
       d.orders.push({ id, client_id: o.client_id, visit_id: o.visit_id, rep_id: r.id, clinic_name: o.clinic_name, phone: o.phone, area: o.area, remarks: o.remarks || "", items, item_count: items.length, total_qty: items.reduce((s, x) => s + x.qty, 0), total_value: items.reduce((s, x) => s + x.line_total, 0), status: "Order Received", edit_count: 0, created_at: o.created_at || new Date().toISOString() });
       if (o.payment) setPay(d.orders[d.orders.length - 1], o.payment.status, o.payment.mode, o.payment.credit_days, "salesperson", o.payment.amount, null, "order");
+      if (o.old_balance != null && o.old_balance !== "") { d.orders[d.orders.length - 1].old_balance = Number(o.old_balance); const k = pkey(o.clinic_name); d.parties = d.parties || {}; d.parties[k] = { name: o.clinic_name, phone: o.phone, opening: Number(o.old_balance) - partyDue(d, k, id), at: new Date().toISOString(), by: r.name }; }
       put(d); return { order_id: id, duplicate: false };
     },
     rep_my_orders({ p_token, p_days }) { const d = db(); const r = rep(d, p_token); const lim = Date.now() - p_days * 864e5; return d.orders.filter(o => o.rep_id === r.id && o.status !== "Deleted" && (new Date(o.created_at) > lim || (o.payment_status === "Credit" && o.status !== "Cancelled"))).sort((a, b) => b.created_at.localeCompare(a.created_at)); },
@@ -646,6 +657,16 @@ const Demo = (() => {
     },
     admin_set_order_status({ p_token, p_order_id, p_status }) { const d = db(); adm(d, p_token); if (!STATUSES.includes(p_status)) fail("Unknown status " + p_status); const o = d.orders.find(x => x.id === p_order_id); if (o) { o.status = p_status; o.updated_at = new Date().toISOString(); } put(d); return null; },
     admin_set_payment({ p_token, p_order_id, p_status, p_mode, p_credit_days, p_amount }) { const d = db(); adm(d, p_token); const o = d.orders.find(x => x.id === p_order_id); if (!o) fail("Order not found"); setPay(o, p_status, p_mode, p_credit_days, "office", p_amount); put(d); return { ok: true }; },
+    rep_party_balance({ p_token, p_name }) { const d = db(); rep(d, p_token); const k = pkey(p_name), op = (d.parties || {})[k]; const due = partyDue(d, k);
+      return { known: !!op || d.orders.some(o => pkey(o.clinic_name) === k && o.status !== "Deleted"), opening: op ? op.opening : 0, due, balance: (op ? op.opening : 0) + due }; },
+    admin_parties({ p_token }) { const d = db(); adm(d, p_token); const keys = new Set([...Object.keys(d.parties || {}), ...d.orders.filter(o => o.status !== "Deleted").map(o => pkey(o.clinic_name))]);
+      return [...keys].filter(Boolean).map(k => { const os = d.orders.filter(o => pkey(o.clinic_name) === k && live(o)).sort((a, b) => b.created_at.localeCompare(a.created_at)), any = d.orders.find(o => pkey(o.clinic_name) === k), op = (d.parties || {})[k] || {};
+        const due = partyDue(d, k); return { key: k, name: (any || op).clinic_name || op.name, phone: (any || {}).phone || op.phone, area: (any || {}).area, opening: op.opening || 0, orders: os.length,
+          billed: os.reduce((s, o) => s + Number(o.total_value || 0), 0), paid: os.reduce((s, o) => s + Number(o.amount_paid || 0), 0), due, last_at: os[0] && os[0].created_at, balance: (op.opening || 0) + due }; })
+        .sort((a, b) => b.balance - a.balance || String(a.name).localeCompare(b.name)); },
+    admin_party({ p_token, p_key }) { const d = db(); adm(d, p_token); const op = (d.parties || {})[p_key] || {}; const nm = id => (d.reps.find(r => r.id === id) || {}).name || "?";
+      return { opening: op.opening || 0, opening_updated_at: op.at || null, opening_updated_by: op.by || null, orders: d.orders.filter(o => pkey(o.clinic_name) === p_key && o.status !== "Deleted").map(o => ({ ...o, rep: nm(o.rep_id) })).sort((a, b) => b.created_at.localeCompare(a.created_at)) }; },
+    admin_set_opening({ p_token, p_key, p_name, p_amount }) { const d = db(); adm(d, p_token); d.parties = d.parties || {}; d.parties[p_key] = { ...(d.parties[p_key] || {}), name: p_name, opening: Number(p_amount), at: new Date().toISOString(), by: "office" }; put(d); return { ok: true }; },
     admin_change_password({ p_token, p_old, p_new }) { const d = db(); adm(d, p_token); if (!p_new || p_new.length < 6) fail("New password must be at least 6 characters"); if (p_old !== d.admin) fail("Current password is wrong"); d.admin = p_new; put(d); return null; }
   };
 })();
@@ -1088,6 +1109,7 @@ function clinicMsg(o) {
     `*Order${o.id ? " #" + o.id : ""}* · ${day}`,
     ...items.map((i, k) => `${k + 1}. ${i.name}${i.note ? " (" + i.note + ")" : ""}: ${i.qty} × ${inr(i.price)} = ${inr(i.qty * Number(i.price))}`),
     "", `*Total: ${inr(total)}*`, pay,
+    ...(o._oldBal > 0 ? [`Previous balance: ${inr(o._oldBal)}. *Total outstanding: ${inr(o._newBal)}*`] : []),
     ...(o.payment_status && o.payment_status !== "Received" ? [`Pay by UPI: ${CONFIG.UPI.vpa} (${CONFIG.UPI.name})`] : []),
     "", "For any query, just reply to this message.", `${S.session ? S.session.name + ", " : ""}${CONFIG.COMPANY}`].join("\n");
 }
@@ -1103,7 +1125,7 @@ function viewCart() {
     const o = S.placed;
     return `<div class="wrap"><section class="card" style="border:2px solid var(--ok)"><span class="pill ${o.sent ? "ok" : "warn"}" style="align-self:flex-start">${o.sent ? "Sent to office" : "Saved on phone · sends when online"}</span>
       <h2 style="font-size:24px">Order booked for ${esc(o.clinic)}</h2>
-      <div class="kv"><dt>Items</dt><dd>${o.items}</dd><dt>Quantity</dt><dd class="mono">${o.qty}</dd><dt>Value</dt><dd class="mono">${inr(o.value)}</dd><dt>Time</dt><dd>${fmtTime(o.at)}</dd>
+      <div class="kv"><dt>Items</dt><dd>${o.items}</dd>${o.oldBal ? `<dt>Old balance</dt><dd class="mono">${inr(o.oldBal)}</dd>` : ""}${o.newBal != null ? `<dt>Party balance now</dt><dd class="mono">${inr(o.newBal)}</dd>` : ""}<dt>Quantity</dt><dd class="mono">${o.qty}</dd><dt>Value</dt><dd class="mono">${inr(o.value)}</dd><dt>Time</dt><dd>${fmtTime(o.at)}</dd>
         ${o.payment ? `<dt>Payment</dt><dd>${o.payment.status === "Received" ? `Received · ${esc(o.payment.mode)}` : o.payment.status === "COD" ? "Cash on delivery" : o.payment.status === "Part" ? `Part paid ${inr(o.payment.amount)} · ${esc(o.payment.mode)}. Balance ${inr(o.value - o.payment.amount)} due ${fmtDay(addDays(istDate(new Date(o.at)), o.payment.credit_days))}` : `Credit ${o.payment.credit_days} days · due ${fmtDay(addDays(istDate(new Date(o.at)), o.payment.credit_days))}`}</dd>` : ""}</div>
       ${o.payment && (o.payment.status === "Credit" || o.payment.status === "Part") ? `<div class="duebox">A reminder will show on your Visit screen from 3 days before the due date.</div>` : ""}
       <section class="msgcard" id="msgcard"><div class="eyebrow">Send order details to the clinic</div>
@@ -1131,13 +1153,14 @@ function viewCart() {
       <div class="spread" style="align-items:center">${priceTag(p)}<div class="calc" data-calc="${esc(k)}" style="flex:1;justify-content:flex-end">${lineCalc(p, c)}</div></div>
     </div>`; }).join("")}</div>
     <div class="field"><label for="remarks">Remarks for the office</label><textarea class="input" id="remarks" placeholder="Delivery date, scheme, payment terms…">${esc(S.remarks)}</textarea></div>
+    ${S.edit ? "" : ledgerCard(t.v)}
     ${payCard(t.v)}
     <section class="card totals"><div class="spread"><span>Items</span><b class="mono">${lines.length}</b></div><div class="spread"><span>Total quantity</span><b class="mono" id="tq">${t.q}</b></div>
       <div class="spread"><span>Order value</span><span class="grand num" id="tv">${inr(t.v)}</span></div>
       <div class="err" id="cerr" ${t.missing ? "" : "hidden"}>${t.missing ? `Price missing for ${t.missing} item${t.missing > 1 ? "s" : ""}.` : ""}</div>
       ${S.edit ? `<div class="acts"><button class="btn" style="flex:1" data-act="cancel-edit">Discard changes</button><button class="btn danger" style="flex:1" data-act="delete-order" data-cid="${S.edit.client_id}">Delete order</button></div>` : ""}</section></div>`;
 }
-function refreshTotals() { const t = cartTotals(); const qa = $("#qramt"); if (qa) qa.textContent = inr(S.pay.status === "Part" && r2(S.pay.amount) > 0 ? r2(S.pay.amount) : t.v); const pb = $("#paybal"); if (pb) { const h = partInfo(t.v); pb.innerHTML = h; pb.hidden = !h; } const ca = $("#codamt"); if (ca) ca.textContent = inr(t.v); const tv = $("#tv"), tq = $("#tq"), bv = $("#bbv"), ce = $("#cerr"); if (tv) tv.textContent = inr(t.v); if (tq) tq.textContent = t.q; if (bv) bv.textContent = inr(t.v); if (ce) { ce.hidden = !t.missing; ce.textContent = t.missing ? `Price missing for ${t.missing} item${t.missing > 1 ? "s" : ""}.` : ""; } }
+function refreshTotals() { refreshLedger(); const t = cartTotals(); const qa = $("#qramt"); if (qa) qa.textContent = inr(S.pay.status === "Part" && r2(S.pay.amount) > 0 ? r2(S.pay.amount) : t.v); const pb = $("#paybal"); if (pb) { const h = partInfo(t.v); pb.innerHTML = h; pb.hidden = !h; } const ca = $("#codamt"); if (ca) ca.textContent = inr(t.v); const tv = $("#tv"), tq = $("#tq"), bv = $("#bbv"), ce = $("#cerr"); if (tv) tv.textContent = inr(t.v); if (tq) tq.textContent = t.q; if (bv) bv.textContent = inr(t.v); if (ce) { ce.hidden = !t.missing; ce.textContent = t.missing ? `Price missing for ${t.missing} item${t.missing > 1 ? "s" : ""}.` : ""; } }
 const cartLines = () => Object.entries(S.cart).map(([k, c]) => [prodOf(k), c, k, varOf(k)]).filter(x => x[0]);
 const cartItems = lines => lines.map(([p, c, k, v]) => ({ code: k, name: v ? `${p.name} – ${v}` : p.name, brand: p.brand, category: p.cat, pack: p.pack, mrp: p.mrp || 0, qty: c.qty, price: Number(c.price), note: (c.note || "").trim() }));
 function pricesOk(lines) {
@@ -1146,6 +1169,44 @@ function pricesOk(lines) {
   if (missing.length) { const f = document.querySelector(`[data-price="${sel(missing[0][2])}"]`); if (f) { f.scrollIntoView({ block: "center", behavior: "smooth" }); f.focus({ preventScroll: true }); } toast(`Enter the price for ${missing.length} item${missing.length > 1 ? "s" : ""}`); return false; }
   return true;
 }
+/* ---------- checkout: old balance of the party (ledger) ---------- */
+// what is paid right now at this order, from the payment card
+const paidNow = total => S.pay.status === "Received" ? total : S.pay.status === "Part" ? Math.min(total, r2(S.pay.amount)) : 0;
+const oldBal = () => { const v = String(S._pay.old ?? "").trim(); return v === "" ? null : r2(v); };
+function ensureLedger() {
+  const V = S.visit; if (S.edit || !V || !S.session || S.session.role !== "rep") return;
+  const L = S._pay.ledger; if (L && L.for === V.id && (L.loading || L.balance != null)) return;
+  S._pay.ledger = { for: V.id, loading: true };
+  rpc("rep_party_balance", { p_token: S.session.token, p_name: V.clinic_name }).then(r => {
+    if (!S.visit || S.visit.id !== V.id) return;
+    S._pay.ledger = { for: V.id, balance: r2(r.balance), known: !!r.known };
+    if (!S._pay.oldTouched) S._pay.old = r2(r.balance) > 0 ? String(r2(r.balance)) : "";
+    persist(); refreshLedger(true);
+  }).catch(e => { if (S.visit && S.visit.id === V.id) { S._pay.ledger = { for: V.id, err: e.network ? "offline" : e.message }; refreshLedger(true); } });
+}
+function ledgerSum(total) {
+  const ob = oldBal() || 0, pn = paidNow(total);
+  return `<div class="lsum"><span>Old balance</span><b>${inr(ob)}</b><span>+ This order</span><b>${inr(total)}</b>${pn ? `<span>− Paid now</span><b>${inr(pn)}</b>` : ""}
+    <span class="tot">New balance of the party</span><b class="tot">${inr(Math.max(0, r2(ob + total - pn)))}</b></div>`;
+}
+function ledgerCard(total) {
+  ensureLedger();
+  const L = S._pay.ledger || {}, V = S.visit;
+  const hint = L.loading ? "Checking the ledger…" : L.err ? (L.err === "offline" ? "Offline, couldn't check the ledger. Enter the old balance if you know it." : "Couldn't check the ledger. Enter the old balance if you know it.")
+    : L.balance != null ? (L.known ? `Ledger shows <b>${inr(L.balance)}</b> due from this party. Change it only if the clinic's books say otherwise.` : "New party. Enter what they owe from before (leave blank if nothing).") : "";
+  const changed = L.balance != null && oldBal() != null && Math.abs(oldBal() - L.balance) > 0.001;
+  return `<section class="card ledger" id="ledger"><div class="eyebrow">Old balance · party ledger</div>
+    <div class="field"><label for="oldbal">Old balance of ${esc(V ? V.clinic_name : "this clinic")} (before this order)</label>
+      <div class="wrapin payamt"><span>₹</span><input class="input" id="oldbal" inputmode="decimal" autocomplete="off" value="${esc(S._pay.old ?? "")}" placeholder="0"></div></div>
+    <div class="lhint" id="ledhint">${hint}${changed ? ` <b style="color:var(--warn)">The ledger will be updated to ${inr(oldBal())}.</b>` : ""}</div>
+    <div id="ledsum">${ledgerSum(total)}</div></section>`;
+}
+function refreshLedger(full) { const c = $("#ledger"); if (!c) return; if (full && document.activeElement && document.activeElement.id === "oldbal") full = false;
+  if (full) c.outerHTML = ledgerCard(cartTotals().v); else { const sm = $("#ledsum"); if (sm) sm.innerHTML = ledgerSum(cartTotals().v);
+    const L = S._pay.ledger || {}, h = $("#ledhint"); if (h && L.balance != null) { const changed = oldBal() != null && Math.abs(oldBal() - L.balance) > 0.001, base = h.innerHTML.replace(/ <b style="color:var\(--warn\)">.*$/, ""); h.innerHTML = base + (changed ? ` <b style="color:var(--warn)">The ledger will be updated to ${inr(oldBal())}.</b>` : ""); } } }
+// the old balance to send with the order: only when the salesperson entered a figure different from the ledger
+function oldBalToSend() { const ob = oldBal(), L = S._pay.ledger || {}; if (ob == null) return null; if (L.balance != null && Math.abs(ob - L.balance) <= 0.001) return null; return ob; }
+
 /* ---------- checkout: payment status + UPI QR ---------- */
 const dueMsg = due => `Due on ${fmtDay(due)}. You'll get a reminder on your Visit screen.`;
 const payBase = () => S.edit && S.edit.created_at ? istDate(new Date(S.edit.created_at)) : istDate();
@@ -1168,7 +1229,7 @@ function payCard(total) {
     ${!st || st === "Received" || st === "Part" || p.qr ? qrBox(st === "Part" && r2(p.amount) > 0 ? r2(p.amount) : total, "qramt") : `<button type="button" class="btn sm" data-act="pay-showqr">Show payment QR</button>`}
     <div class="err" id="payerr" hidden></div></section>`;
 }
-function refreshPayCard() { const c = $("#paycard"); if (c) c.outerHTML = payCard(cartTotals().v); }
+function refreshPayCard() { const c = $("#paycard"); if (c) c.outerHTML = payCard(cartTotals().v); refreshLedger(); }
 function payData() {
   const p = S.pay, er = $("#payerr");
   const bad = msg => { if (er) { er.textContent = msg; er.hidden = false; } const c = $("#paycard"); if (c) c.scrollIntoView({ block: "center", behavior: "smooth" }); toast(msg); return null; };
@@ -1299,10 +1360,11 @@ function placeOrder() {
   const now = new Date().toISOString();
   const order = { client_id: uuid(), visit_id: S.visit.id, visit_started_at: S.visit.started_at, clinic_name: S.visit.clinic_name, phone: S.visit.phone, area: S.visit.area, remarks: S.remarks.trim(), created_at: now,
     items: cartItems(lines), payment };
-  const t = cartTotals();
+  const sendOld = oldBalToSend(); if (sendOld != null) order.old_balance = sendOld;
+  const t = cartTotals(), obShown = oldBal() || 0, newBal = Math.max(0, r2(obShown + t.v - paidNow(t.v)));
   S.outbox.push({ type: "order", payload: order });
   S.log.unshift({ kind: "order", client_id: order.client_id, clinic: S.visit.clinic_name, area: S.visit.area, value: t.v, at: now });
-  S.placed = { clinic: S.visit.clinic_name, items: lines.length, qty: t.q, value: t.v, at: now, client_id: order.client_id, sent: false, payment, order: withPay({ ...order }, payment) };
+  S.placed = { clinic: S.visit.clinic_name, items: lines.length, qty: t.q, value: t.v, at: now, client_id: order.client_id, sent: false, payment, oldBal: obShown, newBal, order: { ...withPay({ ...order }, payment), _oldBal: obShown, _newBal: newBal } };
   S.visit = null; S._cart = {}; S._remarks = ""; S._pay = {}; S.myOrders = null; persist(); render();
   flush().then(() => { if (S.placed && !S.outbox.some(j => j.payload.client_id === S.placed.client_id)) { S.placed.sent = true; const l = S.log.find(x => x.client_id === S.placed.client_id); if (l && l.order_no) S.placed.order.id = l.order_no; if (S.tab === "cart" && !document.querySelector("#msgph:focus")) render(); } });
 }
@@ -1353,7 +1415,7 @@ const statusPill = s => { const l = s === "Deleted" ? "Deleted" : stLabel(s); re
 /* =====================================================================
    ADMIN
    ===================================================================== */
-const A = { status: "", range: "today", from: istDate(), to: istDate(), rep: "", q: "", tab: "orders", data: null, err: "", open: {}, editRep: null, msg: "" };
+const A = { parties: null, pq: "", party: null, status: "", range: "today", from: istDate(), to: istDate(), rep: "", q: "", tab: "orders", data: null, err: "", open: {}, editRep: null, msg: "" };
 function setRange(r) {
   A.range = r; const t = istDate();
   if (r === "today") { A.from = A.to = t; } else if (r === "yday") { A.from = A.to = addDays(t, -1); }
@@ -1382,7 +1444,7 @@ function renderAdmin() {
   const sumV = a => a.reduce((s, o) => s + Number(o.total_value || 0), 0);
   const sumB = a => a.reduce((s, o) => s + balOf(o), 0);
   const cr = F.credit.filter(o => o.payment_status === "Credit" && balOf(o) > 0), codL = F.credit.filter(o => o.payment_status === "COD" && balOf(o) > 0), crV = sumB(cr), codV = sumB(codL), od = cr.filter(o => (dueLeft(o) ?? 0) < 0), odV = sumB(od);
-  const tabs = [["orders", `Orders (${F.all.length})`], ["payments", `Payments${od.length ? ` (${od.length} overdue)` : codL.length ? ` (${codL.length} COD)` : ""}`], ["visits", `Visits (${F.visits.length})`], ["team", "Sales team"], ["products", "Products sold"], ["settings", "Settings"]];
+  const tabs = [["orders", `Orders (${F.all.length})`], ["payments", `Payments${od.length ? ` (${od.length} overdue)` : codL.length ? ` (${codL.length} COD)` : ""}`], ["parties", "Parties & ledger"], ["visits", `Visits (${F.visits.length})`], ["team", "Sales team"], ["products", "Products sold"], ["settings", "Settings"]];
   const ranges = [["today", "Today"], ["yday", "Yesterday"], ["7d", "7 days"], ["30d", "30 days"], ["month", "This month"]];
   app.innerHTML = `
   <header class="topbar gut"><div class="brandmark"><div class="logo">${esc(CONFIG.APP_NAME[0])}</div><div style="min-width:0"><b>Admin · ${esc(CONFIG.APP_NAME)}</b><small>${A.from === A.to ? A.from : A.from + " → " + A.to}${LIVE ? "" : " · demo data"}</small></div></div>
@@ -1403,7 +1465,7 @@ function renderAdmin() {
       <button type="button" class="kpi kpi-btn ${od.length ? "alert" : ""}" data-act="a-tab" data-t="payments"><span>Payments to collect</span><b>${inr(crV + codV)}</b><small>${od.length ? `${od.length} overdue · ${inr(odV)} · ` : ""}credit ${inr(crV)} · COD ${inr(codV)}</small></button>
     </div>
     <nav class="atabs" aria-label="Admin sections">${tabs.map(([k, l]) => `<button data-act="a-tab" data-t="${k}" ${A.tab === k ? 'aria-current="page"' : ""}>${l}</button>`).join("")}</nav>
-    ${!d && A.loading ? `<div class="card empty">Loading…</div>` : A.tab === "orders" ? adminOrders(F) : A.tab === "payments" ? adminPayments(F) : A.tab === "visits" ? adminVisits(F) : A.tab === "team" ? adminTeam(F) : A.tab === "products" ? adminProducts(F) : adminSettings()}
+    ${!d && A.loading ? `<div class="card empty">Loading…</div>` : A.tab === "orders" ? adminOrders(F) : A.tab === "payments" ? adminPayments(F) : A.tab === "parties" ? adminParties() : A.tab === "visits" ? adminVisits(F) : A.tab === "team" ? adminTeam(F) : A.tab === "products" ? adminProducts(F) : adminSettings()}
   </div></main>`;
   $(".main").scrollTop = keep;
 }
@@ -1461,8 +1523,64 @@ function adminPayments(F) {
     ${rows.length ? groups.filter(([, g]) => g.length).map(([h, g]) => `<div class="pgroup"><h4>${h} <span class="hint">(${g.length} · ${inr(sumB(g.map(x => x.o)))})</span></h4>${g.map(item).join("")}</div>`).join("") : `<div class="card empty"><b>No credit pending</b><div>Credit orders appear here until the payment is marked received.</div></div>`}`;
 }
 async function setPay(id, st, mode, days, amount) {
-  try { await rpc("admin_set_payment", { p_token: S.session.token, p_order_id: id, p_status: st, p_mode: mode, p_credit_days: days, p_amount: amount || null }); toast(st === "Received" ? `Order #${id}: paid in full by ${mode}` : st === "Part" ? `Order #${id}: ${inr(amount)} received by ${mode}` : st === "COD" ? `Order #${id}: cash on delivery` : `Order #${id}: credit ${days} days`); await loadAdmin(); }
+  try { await rpc("admin_set_payment", { p_token: S.session.token, p_order_id: id, p_status: st, p_mode: mode, p_credit_days: days, p_amount: amount || null }); toast(st === "Received" ? `Order #${id}: paid in full by ${mode}` : st === "Part" ? `Order #${id}: ${inr(amount)} received by ${mode}` : st === "COD" ? `Order #${id}: cash on delivery` : `Order #${id}: credit ${days} days`); await loadAdmin(); if (A.tab === "parties" && A.party) { A.parties = null; loadParties(); openParty(A.party.key); } }
   catch (er) { toast(er.message); }
+}
+/* ---------- admin: parties & ledger (all dates) ---------- */
+async function loadParties() {
+  A.pLoading = true;
+  try { A.parties = await rpc("admin_parties", { p_token: S.session.token }); }
+  catch (e) { if (e.session) { S.session = null; store.del("so_session"); return render(); } A.pErr = e.message; }
+  A.pLoading = false; if (A.tab === "parties") renderAdmin();
+}
+async function openParty(key) {
+  const p = (A.parties || []).find(x => x.key === key) || { key, name: key };
+  A.party = { ...p, loading: true }; renderAdmin(); $(".main").scrollTop = 0;
+  try { const r = await rpc("admin_party", { p_token: S.session.token, p_key: key }); A.party = { ...p, ...r, loading: false }; }
+  catch (e) { A.party = { ...p, loading: false, err: e.message }; }
+  if (A.tab === "parties") renderAdmin();
+}
+async function saveOpening() {
+  const P = A.party, i = $("#popen"), v = i ? String(i.value).replace(/[^\d.-]/g, "") : "";
+  if (v === "" || isNaN(Number(v))) { if (i) i.classList.add("bad"); return toast("Enter the old balance (0 if nothing)"); }
+  try { await rpc("admin_set_opening", { p_token: S.session.token, p_key: P.key, p_name: P.name, p_amount: r2(v) }); toast(`Old balance of ${P.name} set to ${inr(r2(v))}`); await loadParties(); await openParty(P.key); }
+  catch (e) { toast(e.message); }
+}
+function adminParties() {
+  if (A.parties === null && !A.pLoading) { loadParties(); }
+  if (A.party) return adminPartyView();
+  if (!A.parties) return A.pErr ? `<div class="banner">${esc(A.pErr)}</div>` : `<div class="card empty">Loading parties…</div>`;
+  const q = norm(A.pq), list = A.parties.filter(p => !q || norm([p.name, p.area, p.phone].join(" ")).includes(q));
+  const tot = list.reduce((s, p) => s + Number(p.balance || 0), 0), owing = list.filter(p => Number(p.balance) > 0).length;
+  return `<div class="toolbar"><input class="grow" type="search" id="pQ" placeholder="Search party: clinic name, area or phone" value="${esc(A.pq)}" aria-label="Search party"></div>
+    <div class="sec-h"><h3>${list.length} part${list.length === 1 ? "y" : "ies"}</h3><span>${owing} with balance · ${inr(tot)} outstanding</span></div>
+    ${list.length ? list.slice(0, 200).map(p => `<article class="ocard"><button class="prow" data-act="p-open" data-k="${esc(p.key)}">
+      <div class="who" style="min-width:0"><b>${esc(p.name)}</b><div class="vsm">${esc(p.area || "")}${p.phone ? " · " + esc(p.phone) : ""}</div>
+        <div class="vsm">${p.orders} order${p.orders === 1 ? "" : "s"} · billed ${inr(p.billed)} · paid ${inr(p.paid)}${Number(p.opening) ? ` · old bal. ${inr(p.opening)}` : ""}${p.last_at ? " · last " + fmtDay(istDate(new Date(p.last_at))) : ""}</div></div>
+      <div class="nums"><b>${inr(p.balance)}</b><span class="pill ${Number(p.balance) > 0 ? "warn" : "ok"}">${Number(p.balance) > 0 ? "Balance due" : "Clear"}</span></div></button></article>`).join("")
+      + (list.length > 200 ? `<div class="hint">Showing the first 200. Search to narrow down.</div>` : "")
+    : `<div class="card empty"><b>No party matches “${esc(A.pq)}”</b></div>`}`;
+}
+function adminPartyView() {
+  const P = A.party, os = Array.isArray(P.orders) ? P.orders : [], L = os.filter(live);
+  const cr = L.filter(o => ["Credit", "COD"].includes(o.payment_status) && balOf(o) > 0), due = cr.reduce((s, o) => s + balOf(o), 0), open = Number(P.opening || 0);
+  const billed = L.reduce((s, o) => s + Number(o.total_value || 0), 0), paid = L.reduce((s, o) => s + paidOf(o), 0);
+  return `<div class="toolbar"><button class="btn sm" data-act="p-back">← All parties</button></div>
+    <section class="card"><div class="spread"><div style="min-width:0"><div class="eyebrow">Party ledger</div><h2 style="font-size:21px;overflow-wrap:anywhere">${esc(P.name)}</h2><div class="hint">${esc(P.area || "")}${P.phone ? " · " + esc(P.phone) : ""}</div></div>${P.phone ? `<a class="btn sm" href="tel:${esc(P.phone)}">Call</a>` : ""}</div>
+      ${P.loading ? `<div class="hint">Loading…</div>` : P.err ? `<div class="banner">${esc(P.err)}</div>` : `
+      <div class="pstats"><div><span>Old balance</span><b>${inr(open)}</b></div><div><span>Billed (${L.length} orders)</span><b>${inr(billed)}</b></div><div><span>Paid</span><b>${inr(paid)}</b></div><div><span>Due on orders</span><b>${inr(due)}</b></div><div style="border-color:var(--accent)"><span>Total balance</span><b>${inr(open + due)}</b></div></div>
+      <div class="days" style="margin-top:6px"><label for="popen" class="vsm">Old / opening balance ₹</label><input class="input" id="popen" inputmode="decimal" autocomplete="off" value="${open}" style="max-width:140px"><button class="btn sm primary" data-act="p-save-open">Save</button></div>
+      <div class="vsm">${P.opening_updated_at ? `Last set ${fmtDT(P.opening_updated_at)} by ${esc(P.opening_updated_by || "")}. ` : ""}Total balance = old balance + unpaid credit / COD orders. New orders and payments are added automatically.</div>`}</section>
+    ${P.loading || P.err ? "" : `<div class="sec-h"><h3>Credit / payment due</h3><span>${cr.length} · ${inr(due)}</span></div>
+    ${cr.length ? cr.map(o => `<article class="ocard"><div class="ohead" style="cursor:default"><div class="who"><div><span class="mono">#${o.id}</span> · ${esc(o.rep)} · ${fmtDT(o.created_at)}</div><div class="vsm">${payLine(o)}</div></div>
+      <div class="amt"><b>${inr(balOf(o))}</b>${paidOf(o) > 0 ? `<span class="vsm">of ${inr(o.total_value)}</span>` : ""}${payPill(o, true)}</div></div><div class="obody">${payHistory(o)}${recordPay(o, PAY_MODES)}</div></article>`).join("") : `<div class="card empty"><b>Nothing due on orders</b></div>`}
+    <div class="sec-h"><h3>All orders</h3><span>${os.length}</span></div>
+    ${os.length ? os.map(o => `<article class="ocard ${live(o) ? "" : "dead"}"><div class="ohead" data-act="a-open" data-id="${o.id}" role="button" tabindex="0" aria-expanded="${!!A.open[o.id]}">
+      <div class="who"><div><span class="mono">#${o.id}</span> · ${esc(o.rep)} · ${fmtDT(o.created_at)} · ${o.item_count} item${o.item_count === 1 ? "" : "s"}</div>${o.old_balance != null ? `<div class="vsm">Old balance entered at this order: ${inr(o.old_balance)}</div>` : ""}</div>
+      <div class="amt"><b>${inr(o.total_value)}</b>${statusPill(o.status)}${live(o) ? payPill(o, true) : ""}</div></div>
+      ${A.open[o.id] ? `<div class="obody"><div class="tscroll"><table class="t"><thead><tr><th>Product</th><th class="r">Qty</th><th class="r">Price</th><th class="r">Amount</th></tr></thead><tbody>
+        ${(o.items || []).map(i => `<tr><td>${esc(i.name)}${i.note ? `<div class="vsm">${esc(i.note)}</div>` : ""}</td><td class="r num mono">${i.qty}</td><td class="r num mono">${inr(i.price)}</td><td class="r num mono">${inr(i.line_total ?? i.qty * i.price)}</td></tr>`).join("")}
+        </tbody></table></div>${o.remarks ? `<div class="vsm"><b>Remarks:</b> ${esc(o.remarks)}</div>` : ""}</div>` : ""}</article>`).join("") : `<div class="card empty"><b>No orders yet for this party</b></div>`}`}`;
 }
 function adminVisits(F) {
   if (!F.visits.length) return `<div class="card empty"><b>No visits in this period</b></div>`;
@@ -1595,9 +1713,12 @@ app.addEventListener("click", async e => {
       if (S.session.manager) rpc("rep_logout", { p_token: S.session.manager.token }).catch(() => {});
       const wasAdmin = S.session.role === "admin"; S.session = null; store.del("so_session"); A.data = null; adminMode = wasAdmin; return render();
     }
-    case "a-reload": return loadAdmin();
+    case "a-reload": if (A.tab === "parties") { A.parties = null; if (A.party) { loadParties(); return openParty(A.party.key); } } return loadAdmin();
+    case "p-open": return openParty(b.dataset.k);
+    case "p-back": A.party = null; return renderAdmin();
+    case "p-save-open": return saveOpening();
     case "a-range": setRange(b.dataset.r); return loadAdmin();
-    case "a-tab": A.tab = b.dataset.t; A.msg = ""; return renderAdmin();
+    case "a-tab": A.tab = b.dataset.t; A.msg = ""; if (A.tab === "parties") A.parties = null; return renderAdmin();
     case "a-status": A.status = b.dataset.s; return renderAdmin();
     case "a-next": return setStatus(Number(b.dataset.id), b.dataset.s);
     case "a-open": A.open[b.dataset.id] = !A.open[b.dataset.id]; return renderAdmin();
@@ -1627,11 +1748,12 @@ app.addEventListener("input", e => {
   if (t.id === "q") { S.q = t.value; S.limit = 60; clearTimeout(qT); qT = setTimeout(refreshResults, 140); return; }
   if (t.dataset.price) { const code = t.dataset.price; const v = t.value.replace(/[^\d.]/g, "").replace(/(\..*)\./g, "$1"); if (v !== t.value) t.value = v; if (S.cart[code]) { S.cart[code].price = v; persist(); calcOf(code).innerHTML = lineCalc(prodOf(code), S.cart[code]); t.classList.remove("bad"); refreshTotals(); } return; }
   if (t.id === "remarks") { S.remarks = t.value; persist(); return; }
+  if (t.id === "oldbal") { const v = t.value.replace(/[^\d.]/g, "").replace(/(\..*)\./g, "$1"); if (v !== t.value) t.value = v; S._pay.old = v; S._pay.oldTouched = true; persist(); refreshLedger(); return; }
   if (t.id === "vq") { filterPicker(t.value); return; }
   if (t.id === "payamt") {
     const v = t.value.replace(/[^\d.]/g, "").replace(/(\..*)\./g, "$1"); if (v !== t.value) t.value = v; t.classList.remove("bad");
     S.pay.amount = v; persist(); const tot = cartTotals().v, pb = $("#paybal"), qa = $("#qramt");
-    if (pb) { const h = partInfo(tot); pb.innerHTML = h; pb.hidden = !h; } if (qa) qa.textContent = inr(r2(v) > 0 ? r2(v) : tot);
+    if (pb) { const h = partInfo(tot); pb.innerHTML = h; pb.hidden = !h; } if (qa) qa.textContent = inr(r2(v) > 0 ? r2(v) : tot); refreshLedger();
     const er = $("#payerr"); if (er) er.hidden = true; return;
   }
   if (t.id === "paydays") {
@@ -1644,6 +1766,7 @@ app.addEventListener("input", e => {
   }
   if (t.dataset.note) { const c = S.cart[t.dataset.note]; if (c) { c.note = t.value.slice(0, 80); persist(); } return; }
   if (["vclinic", "vphone", "varea"].includes(t.id)) { store.set("so_visit_draft", { clinic_name: $("#vclinic").value, phone: $("#vphone").value, area: $("#varea").value }); t.classList.remove("bad"); return; }
+  if (t.id === "pQ") { A.pq = t.value; clearTimeout(qT); qT = setTimeout(() => { renderAdmin(); const i = $("#pQ"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 200); return; }
   if (t.id === "aQ") { A.q = t.value; clearTimeout(qT); qT = setTimeout(() => { renderAdmin(); const i = $("#aQ"); i.focus(); i.setSelectionRange(i.value.length, i.value.length); }, 250); }
 });
 app.addEventListener("change", async e => {
